@@ -332,11 +332,12 @@ async function handleCreatePaymentMethod(req, res, data) {
                     console.log(`🟢 Live mode: Created multi-use token for ${cardDetails.brand} ending in ${cardDetails.last4}`);
                 } catch (error) {
                     console.log(`❌ Live mode multi-use token creation failed: ${error.message}`);
-                    // Fall back to mock mode
-                    isUsingMockMode = true;
-                    cardDetails = mockResponses.getCardDetailsFromToken(paymentToken);
-                    finalToken = paymentToken;
-                    console.log(`🟡 Fallback to mock mode: Using payment token as final token`);
+                    return res.status(502).json({
+                        success: false,
+                        message: 'Failed to save card: multi-use token creation failed',
+                        errorCode: 'TOKENIZATION_ERROR',
+                        timestamp: new Date().toISOString()
+                    });
                 }
             }
         } else {
@@ -504,13 +505,18 @@ async function processPayment(paymentMethodId, amount, type) {
                 .withAllowDuplicates(true)
                 .execute();
 
+            // A declined card comes back as a normal response, not an error
+            if (response.responseCode !== '00') {
+                throw new Error(`Payment declined: ${response.responseMessage || response.responseCode}`);
+            }
+
             console.log(`🟢 Live payment processed: ${response.transactionId}`);
 
             return {
                 transactionId: response.transactionId || '',
                 amount: amount,
                 currency: 'USD',
-                status: response.responseCode === '00' ? 'approved' : 'declined',
+                status: 'approved',
                 responseCode: response.responseCode || '',
                 responseMessage: response.responseMessage || '',
                 timestamp: new Date().toISOString(),

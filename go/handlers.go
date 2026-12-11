@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -145,9 +147,17 @@ func paymentMethodsHandler(w http.ResponseWriter, r *http.Request) {
 
 	case "POST":
 		var req PaymentMethodRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = json.Unmarshal(body, &req)
+		}
+		if err != nil {
 			sendErrorResponse(w, http.StatusBadRequest, "Invalid request body", "INVALID_JSON")
 			return
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(body, &fields) == nil {
+			_, req.NicknameSent = fields["nickname"]
 		}
 
 		// Check if this is an edit request (has ID)
@@ -184,12 +194,16 @@ func paymentMethodsHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			sendErrorResponse(w, http.StatusBadRequest, "Missing required payment data: either paymentToken+cardDetails or cardNumber+expiryMonth+expiryYear+cvv", "VALIDATION_ERROR")
+			sendErrorResponse(w, http.StatusBadRequest, "Missing required payment data: either payment_token+cardDetails or cardNumber+expiryMonth+expiryYear+cvv", "VALIDATION_ERROR")
 			return
 		}
 
 		// Create new payment method
 		method, err := createPaymentMethod(req)
+		if errors.Is(err, errTokenizationFailed) {
+			sendErrorResponse(w, http.StatusBadGateway, "Failed to save card: multi-use token creation failed", "TOKENIZATION_ERROR")
+			return
+		}
 		if err != nil {
 			sendErrorResponse(w, http.StatusBadRequest, err.Error(), "CREATION_FAILED")
 			return

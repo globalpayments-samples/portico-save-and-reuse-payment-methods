@@ -240,7 +240,9 @@ public class Program
                 // Check if this is an edit operation (has 'id' field)
                 if (!string.IsNullOrEmpty(data.Id))
                 {
-                    return await HandleEditPaymentMethodPhpStyle(data);
+                    using var body = JsonDocument.Parse(json);
+                    var nicknameSent = body.RootElement.TryGetProperty("nickname", out _);
+                    return await HandleEditPaymentMethodPhpStyle(data, nicknameSent);
                 }
 
                 // Create new payment method using payment_token from GP PaymentForm
@@ -324,7 +326,7 @@ public class Program
 
     }
 
-    private static async Task<IResult> HandleEditPaymentMethodPhpStyle(PaymentMethodData data)
+    private static async Task<IResult> HandleEditPaymentMethodPhpStyle(PaymentMethodData data, bool nicknameSent)
     {
         try
         {
@@ -344,7 +346,7 @@ public class Program
             // Update the payment method (only editable fields)
             var editData = new PaymentMethodEditData
             {
-                Nickname = data.Nickname,
+                Nickname = nicknameSent ? data.Nickname : existingMethod.Nickname,
                 IsDefault = data.IsDefault
             };
 
@@ -425,7 +427,7 @@ public class Program
             MultiUseTokenResult? multiUseTokenData = null;
             var finalToken = paymentToken;
 
-            if (!mockModeEnabled && !string.IsNullOrEmpty(System.Environment.GetEnvironmentVariable("SECRET_API_KEY")))
+            if (!mockModeEnabled)
             {
                 try
                 {
@@ -435,13 +437,18 @@ public class Program
                 catch (Exception ex)
                 {
                     Console.WriteLine($"Multi-use token creation error: {ex.Message}");
-                    // Fall back to mock mode if token creation fails
-                    mockModeEnabled = true;
+                    return Results.Json(new ApiResponse<object>
+                    {
+                        Success = false,
+                        Message = "Failed to save card: multi-use token creation failed",
+                        ErrorCode = "TOKENIZATION_ERROR",
+                        Timestamp = DateTime.UtcNow
+                    }, statusCode: 502);
                 }
             }
 
-            // Use mock data in mock mode or if token creation failed
-            if (mockModeEnabled || multiUseTokenData == null)
+            // Use mock data in mock mode
+            if (multiUseTokenData == null)
             {
                 var brand = PaymentUtils.DetermineCardBrandFromType(cardDetails.CardType ?? "");
                 multiUseTokenData = new MultiUseTokenResult
@@ -561,6 +568,12 @@ public class Program
                     .WithAllowDuplicates(true)
                     .Execute();
 
+                // A declined card comes back as a normal response, not an exception
+                if (response.ResponseCode != "00")
+                {
+                    throw new Exception($"Payment declined: {response.ResponseMessage ?? response.ResponseCode}");
+                }
+
                 Console.WriteLine($"🟢 Live payment processed: {response.TransactionId}");
 
                 return new ChargeResponseData
@@ -568,7 +581,7 @@ public class Program
                     TransactionId = response.TransactionId ?? "",
                     Amount = amount,
                     Currency = "USD",
-                    Status = response.ResponseCode == "00" ? "approved" : "declined",
+                    Status = "approved",
                     ResponseCode = response.ResponseCode ?? "",
                     ResponseMessage = response.ResponseMessage ?? "",
                     Timestamp = DateTime.UtcNow,
